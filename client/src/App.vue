@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 
-const API = import.meta.env.VITE_API_URL || '/api';
+const configuredApiUrl = import.meta.env.VITE_API_URL || '/api';
+const API = configuredApiUrl.endsWith('/api') ? configuredApiUrl : `${configuredApiUrl.replace(/\/+$/, '')}/api`;
+const publicSiteUrl = import.meta.env.VITE_PUBLIC_SITE_URL || 'http://localhost:5173';
 const portfolio = ref(null);
 const error = ref('');
 const busy = ref(false);
 const imageBusy = ref(false);
-const adminMode = ref(location.hash === '#admin');
+const adminMode = ref(import.meta.env.VITE_ADMIN_MODE === 'true' || location.hash === '#admin');
 const token = ref(localStorage.getItem('portfolio-token') || '');
 const activeTab = ref('projects');
 const notice = ref('');
@@ -122,7 +124,7 @@ onMounted(async () => { await loadPortfolio(); if (token.value) await loadMessag
   <main v-if="adminMode" class="admin-shell">
     <template v-if="!token">
       <section class="login-card">
-        <a href="#" class="brand"><span class="brand-mark">✳</span>folio<span class="brand-dot">.</span></a>
+        <a :href="publicSiteUrl" class="brand"><span class="brand-mark">✳</span>folio<span class="brand-dot">.</span></a>
         <p class="eyebrow">RUANG KERJA</p><h1>Selamat datang<br />kembali.</h1>
         <p class="muted">Masuk untuk mengelola portofolio Anda.</p>
         <form class="stack-form" @submit.prevent="signIn">
@@ -131,15 +133,15 @@ onMounted(async () => { await loadPortfolio(); if (token.value) await loadMessag
           <button class="button button-dark full" :disabled="busy">{{ busy ? 'Memproses…' : 'Masuk ke dashboard ↗' }}</button>
         </form>
         <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-        <a href="#" class="back-link">← Kembali ke situs</a>
+        <a :href="publicSiteUrl" class="back-link">← Kembali ke situs</a>
       </section>
     </template>
     <template v-else>
       <aside class="admin-sidebar">
-        <a href="#" class="brand"><span class="brand-mark">✳</span>folio<span class="brand-dot">.</span></a>
+        <a :href="publicSiteUrl" class="brand"><span class="brand-mark">✳</span>folio<span class="brand-dot">.</span></a>
         <div class="sidebar-label">WORKSPACE</div>
         <button v-for="item in [{id:'projects',label:'↗ Proyek'}, {id:'about',label:'◎ Profil'}, {id:'skills',label:'✳ Keahlian'}, {id:'experience',label:'◷ Pengalaman'}, {id:'messages',label:'✉ Pesan'}]" :key="item.id" class="nav-item" :class="{ selected: activeTab === item.id }" @click="activeTab=item.id; if(item.id==='about') editAbout()">{{ item.label }}</button>
-        <div class="sidebar-bottom"><span class="online-dot"></span> Situs Anda aktif <a href="#" class="view-site">Lihat situs ↗</a></div>
+        <div class="sidebar-bottom"><span class="online-dot"></span> Situs Anda aktif <a :href="publicSiteUrl" class="view-site">Lihat situs ↗</a></div>
       </aside>
       <section class="admin-content">
         <header class="admin-top"><span>Workspace <span class="slash">/</span> {{ activeTab === 'projects' ? 'Proyek' : 'Pesan' }}</span><button class="text-button" @click="signOut">Keluar ↗</button></header>

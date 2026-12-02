@@ -1,0 +1,112 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-portfolio_cms}
+      POSTGRES_USER: ${POSTGRES_USER:-portfolio}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: ${PORT:-4000}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-portfolio}:${DB_PASSWORD}@db:5432/${POSTGRES_DB:-portfolio_cms}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - upload_data:/app/uploads
+    networks:
+      - default
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik
+      - "traefik.http.routers.${DEPLOY_SLUG:?Set DEPLOY_SLUG in .env}-api.rule=Host(`api-${DEPLOY_SLUG:?Set DEPLOY_SLUG in .env}.kece.in`)"
+      - "traefik.http.routers.${DEPLOY_SLUG}-api.entrypoints=websecure"
+      - "traefik.http.routers.${DEPLOY_SLUG}-api.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.${DEPLOY_SLUG}-api.service=${DEPLOY_SLUG}-api"
+      - "traefik.http.services.${DEPLOY_SLUG}-api.loadbalancer.server.port=${PORT:-4000}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:${PORT:-4000}/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:?Set VITE_API_URL in .env}
+        VITE_ADMIN_MODE: "false"
+        VITE_PUBLIC_SITE_URL: ${VITE_PUBLIC_SITE_URL:?Set VITE_PUBLIC_SITE_URL in .env}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - default
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik
+      - "traefik.http.routers.${DEPLOY_SLUG:?Set DEPLOY_SLUG in .env}-web.rule=Host(`web-${DEPLOY_SLUG:?Set DEPLOY_SLUG in .env}.kece.in`)"
+      - "traefik.http.routers.${DEPLOY_SLUG}-web.entrypoints=websecure"
+      - "traefik.http.routers.${DEPLOY_SLUG}-web.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.${DEPLOY_SLUG}-web.service=${DEPLOY_SLUG}-web"
+      - "traefik.http.services.${DEPLOY_SLUG}-web.loadbalancer.server.port=8080"
+
+  cms:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:?Set VITE_API_URL in .env}
+        VITE_ADMIN_MODE: "true"
+        VITE_PUBLIC_SITE_URL: ${VITE_PUBLIC_SITE_URL:?Set VITE_PUBLIC_SITE_URL in .env}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - default
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik
+      - "traefik.http.routers.${DEPLOY_SLUG:?Set DEPLOY_SLUG in .env}-cms.rule=Host(`cms-${DEPLOY_SLUG:?Set DEPLOY_SLUG in .env}.kece.in`)"
+      - "traefik.http.routers.${DEPLOY_SLUG}-cms.entrypoints=websecure"
+      - "traefik.http.routers.${DEPLOY_SLUG}-cms.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.${DEPLOY_SLUG}-cms.service=${DEPLOY_SLUG}-cms"
+      - "traefik.http.services.${DEPLOY_SLUG}-cms.loadbalancer.server.port=8080"
+
+volumes:
+  postgres_data:
+  upload_data:
+
+networks:
+  default:
+    driver: bridge
+  traefik:
+    external: true
+    name: traefik

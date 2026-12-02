@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies deterministically
+        run: npm ci
+
+      - name: Run available checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in lint typecheck test; do
+            npm run "$script" --if-present
+            npm run "$script" --workspaces --if-present
+          done
+          node --check server/src/index.js
+          npm run build
+
+      - name: Validate workflow YAML
+        run: ruby -e 'require "yaml"; ARGV.each { |path| YAML.load_file(path, aliases: true); puts "YAML OK: #{path}" }' .github/workflows/ci.yml .github/workflows/deploy.yml
+
+      - name: Validate Compose and deployment guardrails
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -f .ci.env .ci.compose.json' EXIT
+          cat > .ci.env <<'EOF'
+          DEPLOY_SLUG=rifqie
+          VITE_API_URL=https://api-rifqie.kece.in
+          VITE_PUBLIC_SITE_URL=https://web-rifqie.kece.in
+          PORT=4000
+          CLIENT_ORIGIN=https://web-rifqie.kece.in,https://cms-rifqie.kece.in
+          POSTGRES_DB=portfolio_cms
+          POSTGRES_USER=portfolio
+          DB_PASSWORD=ciOnlyDatabasePassword42
+          DATABASE_URL=postgresql://portfolio:ciOnlyDatabasePassword42@localhost:5432/portfolio_cms
+          JWT_SECRET=ci-only-jwt-secret-not-used-outside-validation-123456789
+          ADMIN_EMAIL=ci@example.invalid
+          ADMIN_PASSWORD=ci-only-admin-password
+          EOF
+          docker compose --env-file .ci.env config --quiet
+          docker compose --env-file .ci.env config --format json > .ci.compose.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          services = json.loads(Path('.ci.compose.json').read_text())['services']
+          errors = []
+          for name, service in services.items():
+              if service.get('ports'):
+                  errors.append(f'{name}: host port bindings are forbidden')
+              if service.get('container_name'):
+                  errors.append(f'{name}: static container_name is forbidden')
+              if service.get('privileged') is True:
+                  errors.append(f'{name}: privileged mode is forbidden')
+              if service.get('network_mode') == 'host':
+                  errors.append(f'{name}: host networking is forbidden')
+              for mount in service.get('volumes', []):
+                  if mount.get('type') == 'bind' and mount.get('source') in ('/', '/var/run/docker.sock'):
+                      errors.append(f'{name}: unsafe host bind mount is forbidden')
+
+          expected = {
+              'web': ('Host(`web-rifqie.kece.in`)', '8080'),
+              'cms': ('Host(`cms-rifqie.kece.in`)', '8080'),
+              'api': ('Host(`api-rifqie.kece.in`)', '4000'),
+          }
+          for name, (host_rule, internal_port) in expected.items():
+              service = services[name]
+              labels = service.get('labels', {})
+              prefix = f'rifqie-{name}'
+              required = {
+                  'traefik.enable': 'true',
+                  'traefik.docker.network': 'traefik',
+                  f'traefik.http.routers.{prefix}.rule': host_rule,
+                  f'traefik.http.routers.{prefix}.entrypoints': 'websecure',
+                  f'traefik.http.routers.{prefix}.tls.certresolver': 'letsencrypt',
+                  f'traefik.http.routers.{prefix}.service': prefix,
+                  f'traefik.http.services.{prefix}.loadbalancer.server.port': internal_port,
+              }
+              for key, value in required.items():
+                  if labels.get(key) != value:
+                      errors.append(f'{name}: {key} must equal {value!r}')
+              if set(service.get('networks', {})) != {'default', 'traefik'}:
+                  errors.append(f'{name}: must use default and traefik networks')
+
+          if set(services['db'].get('networks', {})) != {'default'}:
+              errors.append('db: must use only the project default network')
+          if errors:
+              raise SystemExit('\n'.join(errors))
+          print('Compose guardrails and Traefik routes OK')
+          PY
+          docker compose --env-file .ci.env build

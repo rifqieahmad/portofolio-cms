@@ -3,7 +3,10 @@ dist/
 .env
 .env.*
 !.env.example
-!.env.docker.example
 coverage/
 *.log
 server/uploads/
+.ssh/
+*.pem
+*.key
+*_vps_deploy
